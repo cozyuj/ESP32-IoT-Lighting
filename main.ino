@@ -2,14 +2,11 @@
 #include <WebServer.h>
 #include <Preferences.h>
 
-static const int BUTTON_PIN = 18;
+static const int BUTTON_PIN = 14;
 static const int RED_PIN = 21;
 static const int GREEN_PIN = 22;
 static const int BLUE_PIN = 23;
 
-static const int RED_CH = 0;
-static const int GREEN_CH = 1;
-static const int BLUE_CH = 2;
 static const int PWM_FREQ = 5000;
 static const int PWM_RESOLUTION = 8;
 
@@ -18,7 +15,6 @@ static const unsigned long LONG_PRESS_RECONFIG_MS = 3000;
 static const unsigned long LONG_PRESS_RESET_MS = 8000;
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 15000;
 static const unsigned long CONNECT_RETRY_INTERVAL_MS = 10000;
-
 static const unsigned long CONFIG_BLINK_INTERVAL_MS = 1000;
 static const unsigned long CONNECT_BLINK_INTERVAL_MS = 300;
 
@@ -61,19 +57,17 @@ bool buttonPressed = false;
 unsigned long lastDebounceTime = 0;
 unsigned long pressStartTime = 0;
 
+unsigned long lastConnectAttemptAt = 0;
+unsigned long lastLedPatternAt = 0;
+bool ledBlinkOn = false;
+
 String savedSsid = "";
 String savedPassword = "";
 
 bool testConnectionPassed = false;
 String testedSsid = "";
 String testedPassword = "";
-
 String wifiStatusMessage = "Idle";
-
-unsigned long stateEnteredAt = 0;
-unsigned long lastConnectAttemptAt = 0;
-unsigned long lastLedPatternAt = 0;
-bool ledBlinkOn = false;
 
 void logDebug(const String& message) {
   Serial.println("[DEBUG] " + message);
@@ -83,7 +77,15 @@ void logValue(const String& label, const String& value) {
   Serial.println("[DEBUG] " + label + ": " + value);
 }
 
+void logValue(const String& label, const char* value) {
+  Serial.println("[DEBUG] " + label + ": " + String(value));
+}
+
 void logValue(const String& label, int value) {
+  Serial.println("[DEBUG] " + label + ": " + String(value));
+}
+
+void logValue(const String& label, unsigned int value) {
   Serial.println("[DEBUG] " + label + ": " + String(value));
 }
 
@@ -91,69 +93,66 @@ void logValue(const String& label, unsigned long value) {
   Serial.println("[DEBUG] " + label + ": " + String(value));
 }
 
+//void logValue(const String& label, size_t value) {
+//  Serial.println("[DEBUG] " + label + ": " + String((unsigned long)value));
+//}
+
 String stateToString(DeviceState state) {
   switch (state) {
-    case CONFIG_MODE:
-      return "CONFIG_MODE";
-    case CONNECTING:
-      return "CONNECTING";
-    case NORMAL_MODE:
-      return "NORMAL_MODE";
-    case RECONFIG_REQUESTED:
-      return "RECONFIG_REQUESTED";
-    default:
-      return "UNKNOWN";
+    case CONFIG_MODE: return "CONFIG_MODE";
+    case CONNECTING: return "CONNECTING";
+    case NORMAL_MODE: return "NORMAL_MODE";
+    case RECONFIG_REQUESTED: return "RECONFIG_REQUESTED";
+    default: return "UNKNOWN";
   }
 }
 
 String lightLevelToString(LightLevel level) {
   switch (level) {
-    case LIGHT_OFF:
-      return "OFF";
-    case LIGHT_LEVEL_1:
-      return "LEVEL_1";
-    case LIGHT_LEVEL_2:
-      return "LEVEL_2";
-    case LIGHT_LEVEL_3:
-      return "LEVEL_3";
-    default:
-      return "UNKNOWN";
+    case LIGHT_OFF: return "OFF";
+    case LIGHT_LEVEL_1: return "LEVEL_1";
+    case LIGHT_LEVEL_2: return "LEVEL_2";
+    case LIGHT_LEVEL_3: return "LEVEL_3";
+    default: return "UNKNOWN";
   }
 }
 
+void setRgb(int r, int g, int b) {
+  ledcWrite(RED_PIN, r);
+  ledcWrite(GREEN_PIN, g);
+  ledcWrite(BLUE_PIN, b);
+}
+
 void setRedOnly(int duty) {
-  ledcWrite(RED_CH, duty);
-  ledcWrite(GREEN_CH, 0);
-  ledcWrite(BLUE_CH, 0);
+  setRgb(duty, 0, 0);
 }
 
-void setWhiteLevel(int duty) {
-  ledcWrite(RED_CH, duty);
-  ledcWrite(GREEN_CH, duty);
-  ledcWrite(BLUE_CH, duty);
-}
-
-void applyLightLevel() {
+void applyWarm3000K(LightLevel level) {
   if (currentState != NORMAL_MODE) {
     return;
   }
 
-  switch (currentLightLevel) {
+  int r = 0;
+  int g = 0;
+  int b = 0;
+
+  switch (level) {
     case LIGHT_OFF:
-      setWhiteLevel(0);
+      r = 0;   g = 0;   b = 0;
       break;
     case LIGHT_LEVEL_1:
-      setWhiteLevel(85);
+      r = 77;  g = 54;  b = 24;
       break;
     case LIGHT_LEVEL_2:
-      setWhiteLevel(170);
+      r = 153; g = 108; b = 48;
       break;
     case LIGHT_LEVEL_3:
-      setWhiteLevel(255);
+      r = 255; g = 180; b = 80;
       break;
   }
 
-  logValue("Applied light level", lightLevelToString(currentLightLevel));
+  setRgb(r, g, b);
+  logValue("Applied warm 3000K level", lightLevelToString(level));
 }
 
 void advanceLightLevel() {
@@ -172,9 +171,32 @@ void advanceLightLevel() {
       break;
   }
 
-  logDebug("Short press light change");
   logValue("Current light", lightLevelToString(currentLightLevel));
-  applyLightLevel();
+  applyWarm3000K(currentLightLevel);
+}
+
+void resetLedPatternState() {
+  lastLedPatternAt = millis();
+  ledBlinkOn = false;
+}
+
+void setState(DeviceState nextState) {
+  if (currentState == nextState) {
+    return;
+  }
+
+  logDebug("State transition");
+  logValue("From", stateToString(currentState));
+  logValue("To", stateToString(nextState));
+
+  currentState = nextState;
+  resetLedPatternState();
+
+  if (currentState == NORMAL_MODE) {
+    applyWarm3000K(currentLightLevel);
+  } else {
+    setRgb(0, 0, 0);
+  }
 }
 
 void loadWifiCredentials() {
@@ -183,7 +205,7 @@ void loadWifiCredentials() {
   savedPassword = preferences.getString("password", "");
   preferences.end();
 
-  logValue("Loaded SSID", savedSsid.length() > 0 ? savedSsid : "(empty)");
+  logValue("Loaded SSID", savedSsid.length() > 0 ? savedSsid : String("(empty)"));
 }
 
 void saveWifiCredentials(const String& ssid, const String& password) {
@@ -195,8 +217,7 @@ void saveWifiCredentials(const String& ssid, const String& password) {
   savedSsid = ssid;
   savedPassword = password;
 
-  logDebug("Saved Wi-Fi credentials");
-  logValue("Saved SSID", ssid);
+  logValue("Saved SSID", savedSsid);
 }
 
 void clearWifiCredentials() {
@@ -214,16 +235,14 @@ void resetTestState() {
   testConnectionPassed = false;
   testedSsid = "";
   testedPassword = "";
-  logDebug("Reset test connection state");
+  logDebug("Reset test state");
 }
 
 bool is24GHzChannel(int channel) {
   return channel >= 1 && channel <= 14;
 }
 
-void setupWebServer();
-
-void startConfigServices() {
+void ensureConfigServicesRunning() {
   WiFi.mode(WIFI_AP_STA);
 
   if (!apStarted) {
@@ -241,7 +260,7 @@ void startConfigServices() {
   }
 }
 
-void stopConfigServices() {
+void ensureConfigServicesStopped() {
   if (serverStarted) {
     server.stop();
     serverStarted = false;
@@ -255,48 +274,34 @@ void stopConfigServices() {
   }
 }
 
-void setState(DeviceState nextState) {
-  if (currentState == nextState) {
-    return;
-  }
+bool connectSavedWifi() {
+  loadWifiCredentials();
 
-  logDebug("State transition");
-  logValue("From", stateToString(currentState));
-  logValue("To", stateToString(nextState));
-
-  currentState = nextState;
-  stateEnteredAt = millis();
-  lastLedPatternAt = millis();
-  ledBlinkOn = false;
-}
-
-bool connectStaBlocking(const String& ssid, const String& password) {
-  if (ssid.length() == 0) {
-    logDebug("STA connect skipped: empty SSID");
+  if (savedSsid.length() == 0) {
+    logDebug("No saved SSID");
     return false;
   }
 
   WiFi.mode(WIFI_STA);
-  WiFi.begin(ssid.c_str(), password.c_str());
+  WiFi.begin(savedSsid.c_str(), savedPassword.c_str());
 
-  logDebug("STA connect start");
-  logValue("Target SSID", ssid);
+  logValue("Connecting saved SSID", savedSsid);
 
   unsigned long start = millis();
   while (millis() - start < WIFI_CONNECT_TIMEOUT_MS) {
     if (WiFi.status() == WL_CONNECTED) {
-      logDebug("STA connect success");
+      logDebug("Saved Wi-Fi connect success");
       logValue("IP", WiFi.localIP().toString());
       return true;
     }
     delay(250);
   }
 
-  logDebug("STA connect failed");
+  logDebug("Saved Wi-Fi connect failed");
   return false;
 }
 
-bool testConnectBlocking(const String& ssid, const String& password) {
+bool testConnectWifi(const String& ssid, const String& password) {
   if (ssid.length() == 0) {
     logDebug("Test connect skipped: empty SSID");
     return false;
@@ -308,26 +313,24 @@ bool testConnectBlocking(const String& ssid, const String& password) {
   }
   WiFi.begin(ssid.c_str(), password.c_str());
 
-  logDebug("Test connection start");
   logValue("Test SSID", ssid);
 
   unsigned long start = millis();
   while (millis() - start < WIFI_CONNECT_TIMEOUT_MS) {
     if (WiFi.status() == WL_CONNECTED) {
-      logDebug("Test connection success");
+      logDebug("Test connect success");
       logValue("Test IP", WiFi.localIP().toString());
       return true;
     }
     delay(250);
   }
 
-  logDebug("Test connection failed");
+  logDebug("Test connect failed");
   return false;
 }
 
 void restoreSavedWifiAfterFailedTest() {
   if (savedSsid.length() == 0) {
-    logDebug("No saved Wi-Fi to restore");
     return;
   }
 
@@ -349,25 +352,6 @@ void restoreSavedWifiAfterFailedTest() {
   }
 
   logDebug("Saved Wi-Fi restore failed");
-}
-
-void updateStatusMessage() {
-  switch (currentState) {
-    case CONFIG_MODE:
-      wifiStatusMessage = "Config mode active";
-      break;
-    case CONNECTING:
-      wifiStatusMessage = "Connecting to saved Wi-Fi";
-      break;
-    case NORMAL_MODE:
-      wifiStatusMessage = WiFi.status() == WL_CONNECTED
-        ? "Connected to " + WiFi.SSID() + " / IP: " + WiFi.localIP().toString()
-        : "Normal mode";
-      break;
-    case RECONFIG_REQUESTED:
-      wifiStatusMessage = "Reconfiguration requested";
-      break;
-  }
 }
 
 String htmlEscape(const String& input) {
@@ -394,10 +378,6 @@ String buildWifiOptionsHtml() {
     int channel = WiFi.channel(i);
     String ssid = WiFi.SSID(i);
     int rssi = WiFi.RSSI(i);
-
-    logValue("Scan SSID", ssid.length() > 0 ? ssid : "(hidden)");
-    logValue("Scan channel", channel);
-    logValue("Scan RSSI", rssi);
 
     if (!is24GHzChannel(channel)) {
       continue;
@@ -529,7 +509,7 @@ String buildPage(const String& notice) {
     </form>
 
     <div class="hint">
-      Short press: Light step change<br>
+      Short press: 3000K brightness step change<br>
       Hold 3s: Re-enter config mode<br>
       Hold 8s: Clear saved Wi-Fi and enter config mode
     </div>
@@ -580,7 +560,7 @@ void handleTest() {
   password.trim();
 
   logValue("Test SSID", ssid);
-  logValue("Password length", password.length());
+  logValue("Password length", (unsigned int)password.length());
 
   resetTestState();
 
@@ -589,7 +569,7 @@ void handleTest() {
     return;
   }
 
-  bool connected = testConnectBlocking(ssid, password);
+  bool connected = testConnectWifi(ssid, password);
 
   if (connected) {
     testConnectionPassed = true;
@@ -621,12 +601,13 @@ void handleSave() {
 
   saveWifiCredentials(ssid, password);
   resetTestState();
+  wifiStatusMessage = "Saved. Switching to connecting mode.";
   setState(CONNECTING);
 
-  server.send(200, "text/html; charset=utf-8", "<html><body><h3>Saved.</h3><p>Device is switching to connecting mode.</p></body></html>");
+  server.send(200, "text/html; charset=utf-8", "<html><body><h3>Saved.</h3><p>Switching to connecting mode.</p></body></html>");
 }
 
-void setupWebServer() {
+void setupWebServerRoutes() {
   server.on("/", HTTP_GET, handleRoot);
   server.on("/scan", HTTP_GET, handleScan);
   server.on("/test", HTTP_POST, handleTest);
@@ -654,7 +635,6 @@ ButtonEvent pollButtonEvent() {
         unsigned long pressDuration = millis() - pressStartTime;
         buttonPressed = false;
 
-        logDebug("Button released");
         logValue("Press duration", pressDuration);
 
         if (pressDuration >= LONG_PRESS_RESET_MS) {
@@ -680,17 +660,21 @@ void handleButtonEvent(ButtonEvent event) {
         advanceLightLevel();
       }
       break;
+
     case BUTTON_EVENT_LONG_PRESS_3S:
       logDebug("Event: LONG_PRESS_3S");
       setState(RECONFIG_REQUESTED);
       break;
+
     case BUTTON_EVENT_LONG_PRESS_8S:
       logDebug("Event: LONG_PRESS_8S");
       clearWifiCredentials();
       resetTestState();
       WiFi.disconnect(true, true);
+      wifiStatusMessage = "Wi-Fi credentials cleared.";
       setState(CONFIG_MODE);
       break;
+
     case BUTTON_EVENT_NONE:
     default:
       break;
@@ -719,82 +703,46 @@ void updateLedPattern() {
       break;
 
     case NORMAL_MODE:
-      applyLightLevel();
       break;
-  }
-}
-
-void enterConfigMode() {
-  logDebug("Entering CONFIG_MODE");
-  startConfigServices();
-  updateStatusMessage();
-}
-
-void enterConnectingMode() {
-  logDebug("Entering CONNECTING");
-  stopConfigServices();
-  updateStatusMessage();
-}
-
-void enterNormalMode() {
-  logDebug("Entering NORMAL_MODE");
-  stopConfigServices();
-  WiFi.mode(WIFI_STA);
-  updateStatusMessage();
-  applyLightLevel();
-}
-
-void tryConnectingSavedWifi() {
-  loadWifiCredentials();
-
-  if (savedSsid.length() == 0) {
-    logDebug("No saved Wi-Fi, move to CONFIG_MODE");
-    setState(CONFIG_MODE);
-    return;
-  }
-
-  bool connected = connectStaBlocking(savedSsid, savedPassword);
-
-  if (connected) {
-    setState(NORMAL_MODE);
-  } else {
-    setState(CONFIG_MODE);
   }
 }
 
 void processStateMachine() {
   switch (currentState) {
     case CONFIG_MODE:
-      if (!apStarted || !serverStarted) {
-        enterConfigMode();
-      }
+      ensureConfigServicesRunning();
+      wifiStatusMessage = "Config mode active";
       break;
 
     case CONNECTING:
-      if (apStarted || serverStarted) {
-        enterConnectingMode();
-      }
+      ensureConfigServicesStopped();
+      wifiStatusMessage = "Connecting to saved Wi-Fi";
 
       if (lastConnectAttemptAt == 0 || millis() - lastConnectAttemptAt >= CONNECT_RETRY_INTERVAL_MS) {
         lastConnectAttemptAt = millis();
-        tryConnectingSavedWifi();
+
+        if (connectSavedWifi()) {
+          wifiStatusMessage = "Connected to " + WiFi.SSID() + " / IP: " + WiFi.localIP().toString();
+          setState(NORMAL_MODE);
+        } else {
+          wifiStatusMessage = "Saved Wi-Fi connect failed";
+          setState(CONFIG_MODE);
+        }
       }
       break;
 
     case NORMAL_MODE:
-      if (apStarted || serverStarted) {
-        enterNormalMode();
-      }
+      ensureConfigServicesStopped();
 
       if (WiFi.status() != WL_CONNECTED && millis() - lastConnectAttemptAt >= CONNECT_RETRY_INTERVAL_MS) {
-        logDebug("Wi-Fi disconnected in NORMAL_MODE, retry connect");
+        logDebug("Wi-Fi disconnected in NORMAL_MODE");
         lastConnectAttemptAt = millis();
         setState(CONNECTING);
       }
       break;
 
     case RECONFIG_REQUESTED:
-      logDebug("Processing RECONFIG_REQUESTED -> CONFIG_MODE");
+      wifiStatusMessage = "Reconfiguration requested";
       setState(CONFIG_MODE);
       break;
   }
@@ -812,17 +760,13 @@ void setup() {
 
   pinMode(BUTTON_PIN, INPUT_PULLUP);
 
-  ledcSetup(RED_CH, PWM_FREQ, PWM_RESOLUTION);
-  ledcSetup(GREEN_CH, PWM_FREQ, PWM_RESOLUTION);
-  ledcSetup(BLUE_CH, PWM_FREQ, PWM_RESOLUTION);
+  ledcAttach(RED_PIN, PWM_FREQ, PWM_RESOLUTION);
+  ledcAttach(GREEN_PIN, PWM_FREQ, PWM_RESOLUTION);
+  ledcAttach(BLUE_PIN, PWM_FREQ, PWM_RESOLUTION);
 
-  ledcAttachPin(RED_PIN, RED_CH);
-  ledcAttachPin(GREEN_PIN, GREEN_CH);
-  ledcAttachPin(BLUE_PIN, BLUE_CH);
+  setRgb(0, 0, 0);
 
-  setWhiteLevel(0);
-
-  setupWebServer();
+  setupWebServerRoutes();
   loadWifiCredentials();
 
   if (savedSsid.length() > 0) {
@@ -830,13 +774,12 @@ void setup() {
   } else {
     setState(CONFIG_MODE);
   }
-
-  updateStatusMessage();
 }
 
 void loop() {
   ButtonEvent event = pollButtonEvent();
   handleButtonEvent(event);
+
   processStateMachine();
 
   if (serverStarted) {
